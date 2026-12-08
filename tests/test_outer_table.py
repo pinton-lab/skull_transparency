@@ -98,3 +98,8 @@ def test_transparency_option_keeps_a_subset(synthetic_bundle):
     assert all(np.isclose(key[tuple(v)], p) for v, p in zip(out.surf_vox.astype(int), out.Pmax))
     sub = full.subset(np.arange(len(full.surf_vox)) % 2 == 0)
     assert len(sub.surf_vox) == (len(full.surf_vox) + 1) // 2 and sub.registration is full.registration
+
+
+def test_package_exports():
+    from skull_transparency import *          # noqa: F401,F403  every name in __all__ must exist
+    assert st.outer_table_mask is outer_table_mask and st.exterior_water is exterior_water
