@@ -2,7 +2,8 @@
 and transducer placement for transcranial ultrasound."""
 from .registration import Registration
 from .bundle import FieldBundle, load_bundle, build_field_bundle
-from .surface import extract_external_surface, true_normals, bone_occupancy, smooth_on_surface
+from .surface import (extract_external_surface, true_normals, bone_occupancy, smooth_on_surface,
+                      exterior_water, outer_table_mask)
 from .rasterize import mesh_fraction, shell_speed_map
 from .metrics import integrate_outward, peak_intensity, distance_correct
 from .transparency import compute_transparency_map, TransparencyMap, TransparencyOptions
