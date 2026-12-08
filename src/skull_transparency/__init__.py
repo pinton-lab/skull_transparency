@@ -10,7 +10,8 @@ from .placement import (place_bowl, BowlConstraints, BowlPlacement,
                         place_array, ArrayConstraints, ArrayLayout,
                         place_bowl_optimal, drive_optimal, drive_phase_only,
                         drive_single_element, coherence_factor, focal_psf, focal_fwhm,
-                        CapField, CapPlacement, score_cap_pose, place_cap_optimal)
+                        CapField, CapPlacement, score_cap_pose, place_cap_optimal,
+                        score_cap_pose_multi, place_cap_multi)
 from .transducer import (CTX500, CapPose, build_cap, build_cap_pose, pose_apex_aim,
                          anatomical_az_el, ROC_MM, APERTURE_MM, HALF_ANGLE_DEG)
 from .transducer_spec import TransducerSpec
@@ -35,7 +36,7 @@ __all__ = [
     "place_array", "ArrayConstraints", "ArrayLayout",
     "place_bowl_optimal", "drive_optimal", "drive_phase_only",
     "drive_single_element", "coherence_factor", "focal_psf", "focal_fwhm",
-    "CapField", "CapPlacement", "score_cap_pose", "place_cap_optimal",
+    "CapField", "CapPlacement", "score_cap_pose", "place_cap_optimal", "score_cap_pose_multi", "place_cap_multi",
     "CTX500", "CapPose", "build_cap", "build_cap_pose", "pose_apex_aim",
     "anatomical_az_el", "ROC_MM", "APERTURE_MM", "HALF_ANGLE_DEG",
     "TransducerSpec",

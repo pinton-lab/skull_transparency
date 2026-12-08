@@ -406,6 +406,46 @@ class CapPlacement:
         }
 
 
+def _cap_sums(field: CapField, pts, keep, element_weight=None):
+    """Energy and phase-only sums of the cap elements ``pts`` on ``field`` (its own target).
+
+    Returns ``(E_full, E_cap, A_full, A_cap)``: the delivered energy over all and over the kept
+    elements, and the uniform-amplitude focal intensity ``(sum w_i a_i)^2 / n`` over the same
+    two sets, with ``a_i = |G(x_i)| cos theta_i`` projected to each element's own radius."""
+    n_cap = len(pts)
+    if not n_cap:
+        return 0.0, 0.0, 0.0, 0.0
+    # Project + incidence-weight EVERY cap element to get the loss-free reference energy E_full;
+    # the kept subset is the after-drop delivered energy E_cap.
+    d = pts - field.target_vox
+    L = np.linalg.norm(d, axis=1)
+    R_mm = L * field.dx_mm
+    dhat = d / (L[:, None] + 1e-30)
+    j = field.tree.query(dhat, workers=-1)[1]
+    G2 = field.E_inv[j] / (R_mm ** 2 + 1e-30)                          # Pinton radial projection to R_i
+    cos_i = np.clip(np.sum(dhat * field.normal[j], axis=1), 0.0, 1.0)
+    contrib = G2 * cos_i ** 2
+    if element_weight is not None:
+        w = np.asarray(element_weight(pts), float)
+        if w.shape != (n_cap,):
+            raise ValueError(f"element_weight returned shape {w.shape}, expected ({n_cap},)")
+        contrib = contrib * w ** 2
+    amp = np.sqrt(contrib)                                             # w_i |G_i| cos(theta_i)
+    return (float(contrib.sum()), float(contrib[keep].sum()),
+            float(amp.sum()) ** 2 / n_cap, float(amp[keep].sum()) ** 2 / n_cap)
+
+
+def _cap_window(field: CapField, apex):
+    """Surface patch on the beam axis (target -> apex) and its incidence."""
+    da = apex - field.target_vox
+    da = da / (np.linalg.norm(da) + 1e-30)
+    wj = int(field.tree.query(da, workers=-1)[1])
+    cos_w = float(np.clip(field.surf_dir[wj] @ field.normal[wj], -1.0, 1.0))
+    return dict(window_idx=wj, window_vox=field.surf_vox[wj],
+                window_dist_mm=float(field.rad_mm[wj]),
+                window_incidence_deg=float(np.degrees(np.arccos(cos_w))))
+
+
 def score_cap_pose(field: CapField, pose, bone_ray_test, *, roc_mm: float = 63.2,
                    aperture_mm: float = 64.0, density: float = 1.0, exclusion=None,
                    objective: str = "energy", element_weight=None) -> dict:
@@ -438,49 +478,18 @@ def score_cap_pose(field: CapField, pose, bone_ray_test, *, roc_mm: float = 63.2
     n_cap = len(pts)
     keep = np.asarray(bone_ray_test(pts, field.target_vox), bool)      # True = crosses bone = keep
     n_kept = int(keep.sum())
-    # Project + incidence-weight EVERY cap element to get the loss-free reference energy J_full;
-    # the kept subset is the after-drop delivered energy J_cap. Boolean masks preserve order, so
-    # ``contrib[keep]`` sums the kept elements in the SAME order as the old kept-only path —
-    # J_cap is bit-identical; J_full / score_norm are purely additive.
-    if n_cap:
-        d = pts - field.target_vox
-        L = np.linalg.norm(d, axis=1)
-        R_mm = L * field.dx_mm
-        dhat = d / (L[:, None] + 1e-30)
-        j = field.tree.query(dhat, workers=-1)[1]
-        G2 = field.E_inv[j] / (R_mm ** 2 + 1e-30)                      # Pinton radial projection to R_i
-        cos_i = np.clip(np.sum(dhat * field.normal[j], axis=1), 0.0, 1.0)
-        contrib = G2 * cos_i ** 2
-        if element_weight is not None:
-            w = np.asarray(element_weight(pts), float)
-            if w.shape != (n_cap,):
-                raise ValueError(f"element_weight returned shape {w.shape}, expected ({n_cap},)")
-            contrib = contrib * w ** 2
-        E_full = float(contrib.sum())
-        E_cap = float(contrib[keep].sum())
-        amp = np.sqrt(contrib)                                         # w_i |G_i| cos(theta_i)
-        A_full = float(amp.sum()) ** 2 / n_cap
-        A_cap = float(amp[keep].sum()) ** 2 / n_cap
-    else:
-        E_full = E_cap = A_full = A_cap = 0.0
+    E_full, E_cap, A_full, A_cap = _cap_sums(field, pts, keep, element_weight)
     J_full, J_cap = (E_full, E_cap) if objective == "energy" else (A_full, A_cap)
     # positioning efficiency in [0,1]: fraction of the cap's incidence-weighted energy that
     # survives the no-bone (foramen) drop (1.0 = nothing dropped; <1 = an unavoidable leak).
     score_norm = (J_cap / J_full) if J_full > 0.0 else 0.0
-    # window = surface patch along the beam axis (target -> apex direction)
-    da = apex - field.target_vox
-    da = da / (np.linalg.norm(da) + 1e-30)
-    wj = int(field.tree.query(da, workers=-1)[1])
-    cos_w = float(np.clip(field.surf_dir[wj] @ field.normal[wj], -1.0, 1.0))
     covered = []
     if exclusion is not None and n_cap and field.registration is not None:
         covered = exclusion.covered(field.registration.fullres_to_mni(pts))
     return dict(J_cap=J_cap, J_full=J_full, score_norm=score_norm, covered=covered,
                 objective=objective, J_energy=E_cap, J_amplitude=A_cap,
                 n_cap=n_cap, n_kept=n_kept, n_dropped=n_cap - n_kept,
-                drop_frac=(n_cap - n_kept) / max(n_cap, 1), window_idx=wj,
-                window_vox=field.surf_vox[wj], window_dist_mm=float(field.rad_mm[wj]),
-                window_incidence_deg=float(np.degrees(np.arccos(cos_w))),
+                drop_frac=(n_cap - n_kept) / max(n_cap, 1), **_cap_window(field, apex),
                 pose=pose, apex=apex, aim=aim, focus=focus)
 
 
@@ -500,38 +509,12 @@ def _cap_placement_from_score(field: CapField, s: dict) -> CapPlacement:
                 "J_amplitude": s["J_amplitude"]})
 
 
-def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, seed_el_deg: float,
-                      roc_mm: float = 63.2, aperture_mm: float = 64.0, theta_max_deg: float = 35.0,
-                      radius_mm: float | None = None, search_density: float = 0.2,
-                      final_density: float = 1.0, az_halfspan_deg: float = 55.0,
-                      el_halfspan_deg: float = 50.0, n_az: int = 23, n_el: int = 21,
-                      refine_pose: bool = True, tilt_span_deg: float = 12.0,
-                      yaw_span_deg: float = 12.0, n_tilt: int = 7, n_yaw: int = 7,
-                      exclusion=None, objective: str = "energy", element_weight=None,
-                      log=None) -> CapPlacement:
-    """Maximise the after-drop cap objective J_cap over the CTX-500 pose, by a coarse (az, el)
-    sweep around ``(seed_az_deg, seed_el_deg)`` (straight aim, standoff == ROC), then a local
-    tilt/yaw/az/el refinement, with a final full-density re-score of the winner. The window is
-    constrained incidence-legal (beam-axis patch incidence <= ``theta_max_deg``). Pure
-    post-processing — every score is a moving-cap summation on the one recorded field, no wave
-    solve. With an ``exclusion`` (:class:`~skull_transparency.exclusion.Exclusion`), poses whose
-    cap sits over an excluded zone are illegal. ``objective="amplitude"`` maximises the
-    phase-only, uniform-amplitude focal intensity instead (an acoustic hologram or lens), and
-    ``element_weight`` adds a per-element amplitude transmission; see :func:`score_cap_pose`.
-    Returns a :class:`CapPlacement`."""
-    from .transducer import CapPose
-    radius_mm = roc_mm if radius_mm is None else radius_mm
-    _log = (lambda *_: None) if log is None else log
-
-    def score(az, el, tilt=0.0, yaw=0.0, density=search_density):
-        return score_cap_pose(field, CapPose(az, el, radius_mm, tilt, yaw), bone_ray_test,
-                              roc_mm=roc_mm, aperture_mm=aperture_mm, density=density,
-                              exclusion=exclusion, objective=objective,
-                              element_weight=element_weight)
-
-    def legal(s):
-        return s["window_incidence_deg"] <= theta_max_deg and s["n_kept"] > 0 and not s["covered"]
-
+def _search_cap_pose(score, legal, *, seed_az_deg, seed_el_deg, az_halfspan_deg, el_halfspan_deg,
+                     n_az, n_el, refine_pose, tilt_span_deg, yaw_span_deg, n_tilt, n_yaw,
+                     exclusion, log):
+    """Coarse (az, el) sweep, then az/el and tilt/yaw refinement of ``score(az, el, tilt, yaw)``
+    over the ``legal`` poses. Returns the best score dict."""
+    _log = log
     # ---- 1) coarse (az, el) sweep, straight aim ----
     azs = seed_az_deg + np.linspace(-az_halfspan_deg, az_halfspan_deg, n_az)
     els = np.clip(seed_el_deg + np.linspace(-el_halfspan_deg, el_halfspan_deg, n_el), -89.0, 89.0)
@@ -566,12 +549,190 @@ def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, see
         _log(f"[cap] refined best az{best['pose'].az_deg:+.0f} el{best['pose'].el_deg:+.0f} "
              f"tilt{best['pose'].tilt_deg:+.0f} yaw{best['pose'].yaw_deg:+.0f} "
              f"J={best['J_cap']:.3e} drop={100*best['drop_frac']:.2f}%")
+    return best
+
+
+def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, seed_el_deg: float,
+                      roc_mm: float = 63.2, aperture_mm: float = 64.0, theta_max_deg: float = 35.0,
+                      radius_mm: float | None = None, search_density: float = 0.2,
+                      final_density: float = 1.0, az_halfspan_deg: float = 55.0,
+                      el_halfspan_deg: float = 50.0, n_az: int = 23, n_el: int = 21,
+                      refine_pose: bool = True, tilt_span_deg: float = 12.0,
+                      yaw_span_deg: float = 12.0, n_tilt: int = 7, n_yaw: int = 7,
+                      exclusion=None, objective: str = "energy", element_weight=None,
+                      log=None) -> CapPlacement:
+    """Maximise the after-drop cap objective J_cap over the CTX-500 pose, by a coarse (az, el)
+    sweep around ``(seed_az_deg, seed_el_deg)`` (straight aim, standoff == ROC), then a local
+    tilt/yaw/az/el refinement, with a final full-density re-score of the winner. The window is
+    constrained incidence-legal (beam-axis patch incidence <= ``theta_max_deg``). Pure
+    post-processing — every score is a moving-cap summation on the one recorded field, no wave
+    solve. With an ``exclusion`` (:class:`~skull_transparency.exclusion.Exclusion`), poses whose
+    cap sits over an excluded zone are illegal. ``objective="amplitude"`` maximises the
+    phase-only, uniform-amplitude focal intensity instead (an acoustic hologram or lens), and
+    ``element_weight`` adds a per-element amplitude transmission; see :func:`score_cap_pose`.
+    Returns a :class:`CapPlacement`."""
+    from .transducer import CapPose
+    radius_mm = roc_mm if radius_mm is None else radius_mm
+    _log = (lambda *_: None) if log is None else log
+
+    def score(az, el, tilt=0.0, yaw=0.0, density=search_density):
+        return score_cap_pose(field, CapPose(az, el, radius_mm, tilt, yaw), bone_ray_test,
+                              roc_mm=roc_mm, aperture_mm=aperture_mm, density=density,
+                              exclusion=exclusion, objective=objective,
+                              element_weight=element_weight)
+
+    def legal(s):
+        return s["window_incidence_deg"] <= theta_max_deg and s["n_kept"] > 0 and not s["covered"]
+
+    best = _search_cap_pose(score, legal, seed_az_deg=seed_az_deg, seed_el_deg=seed_el_deg,
+                            az_halfspan_deg=az_halfspan_deg, el_halfspan_deg=el_halfspan_deg,
+                            n_az=n_az, n_el=n_el, refine_pose=refine_pose,
+                            tilt_span_deg=tilt_span_deg, yaw_span_deg=yaw_span_deg,
+                            n_tilt=n_tilt, n_yaw=n_yaw, exclusion=exclusion, log=_log)
 
     # ---- 4) final full-density re-score of the winning pose ----
     final = score_cap_pose(field, best["pose"], bone_ray_test, roc_mm=roc_mm,
                            aperture_mm=aperture_mm, density=final_density, exclusion=exclusion,
                            objective=objective, element_weight=element_weight)
     return _cap_placement_from_score(field, final)
+
+
+# ---------------------------------------------------------------------------
+# Several targets with one transducer pose (a hologram that covers a volume).
+#
+# One outward solve per target point gives one CapField each. A single physical pose is built
+# around a reference target (the geometric focus), and every target is scored with its own
+# field, its own no-bone drop and its own incidence weights. The per-target values J_k are then
+# combined into one joint objective:
+#
+#   "harmonic"  1 / sum_k (w_k / J_k). If the hologram must give target k an intensity
+#               proportional to w_k from a shared power budget, the power it needs is
+#               proportional to w_k / J_k, so this is the achievable common level. It assumes
+#               the foci are independent (targets further apart than the focal spot). Default.
+#   "min"       min_k J_k / w_k, the weakest target.
+#   "sum"       sum_k w_k J_k, which favours poses that serve a few targets very well.
+#
+# The geometric focus stays on the reference target, so the hologram steers to the others.
+# The element directivity cost of that steering is not modelled.
+# ---------------------------------------------------------------------------
+
+MULTI_COMBINE = ("harmonic", "min", "sum")
+
+
+def _combine(J, w, combine):
+    J = np.asarray(J, float)
+    if combine == "sum":
+        return float(np.sum(w * J))
+    if np.any(J <= 0.0):
+        return 0.0
+    if combine == "min":
+        return float(np.min(J / w))
+    return float(1.0 / np.sum(w / J))
+
+
+def score_cap_pose_multi(fields, pose, bone_ray_test, *, ref: int = 0, combine: str = "harmonic",
+                         target_weights=None, objective: str = "energy", element_weight=None,
+                         roc_mm: float = 63.2, aperture_mm: float = 64.0, density: float = 1.0,
+                         exclusion=None) -> dict:
+    """Score ONE pose for several targets. ``fields`` is a list of :class:`CapField`, one per
+    target (one outward solve each, same grid). The cap is posed around ``fields[ref]``'s
+    target; each target k is scored on ``fields[k]`` with ``objective`` (see
+    :func:`score_cap_pose`) and the values are joined by ``combine`` (``"harmonic"``, ``"min"``
+    or ``"sum"``) with optional relative ``target_weights``. ``bone_ray_test`` is one callable
+    ``(cap_pts, target_vox) -> kept_mask`` or a list with one per target.
+
+    Returns the same keys as :func:`score_cap_pose`, where ``J_cap`` is the joint objective and
+    the window and incidence are those of the reference target, plus ``J_targets`` (per-target
+    objective), ``n_kept_targets`` and, for ``"harmonic"``, ``power_fraction`` (the share of the
+    power each target needs)."""
+    from .transducer import build_cap_pose
+    if objective not in CAP_OBJECTIVES:
+        raise ValueError(f"objective must be one of {CAP_OBJECTIVES}, got {objective!r}")
+    if combine not in MULTI_COMBINE:
+        raise ValueError(f"combine must be one of {MULTI_COMBINE}, got {combine!r}")
+    fields = list(fields)
+    K = len(fields)
+    if K == 0:
+        raise ValueError("need at least one CapField")
+    tests = list(bone_ray_test) if isinstance(bone_ray_test, (list, tuple)) else [bone_ray_test] * K
+    if len(tests) != K:
+        raise ValueError(f"got {len(tests)} bone_ray_test callables for {K} targets")
+    w = np.ones(K) if target_weights is None else np.asarray(target_weights, float)
+    if w.shape != (K,) or np.any(w <= 0):
+        raise ValueError(f"target_weights must be {K} positive values")
+    f0 = fields[ref]
+    if any(abs(f.dx_mm - f0.dx_mm) > 1e-9 for f in fields):
+        raise ValueError("all CapFields must share one grid spacing")
+    roc_vox = roc_mm / f0.dx_mm
+    half = float(np.degrees(np.arcsin((aperture_mm / 2.0) / roc_mm)))
+    pts, focus, apex, aim = build_cap_pose(f0.target_vox, pose, roc_vox, f0.dx_mm,
+                                           half_angle_deg=half, density=density)
+    pts = np.unique(np.round(pts).astype(int), axis=0).astype(float)
+    n_cap = len(pts)
+    J, Jf, E, A, nk = [], [], [], [], []
+    for f, test in zip(fields, tests):
+        keep = np.asarray(test(pts, f.target_vox), bool)
+        E_full, E_cap, A_full, A_cap = _cap_sums(f, pts, keep, element_weight)
+        J.append(E_cap if objective == "energy" else A_cap)
+        Jf.append(E_full if objective == "energy" else A_full)
+        E.append(E_cap); A.append(A_cap); nk.append(int(keep.sum()))
+    J_cap = _combine(J, w, combine)
+    J_full = _combine(Jf, w, combine)
+    covered = []
+    if exclusion is not None and n_cap and f0.registration is not None:
+        covered = exclusion.covered(f0.registration.fullres_to_mni(pts))
+    out = dict(J_cap=J_cap, J_full=J_full, score_norm=(J_cap / J_full) if J_full > 0 else 0.0,
+               covered=covered, objective=objective, combine=combine,
+               J_energy=_combine(E, w, combine), J_amplitude=_combine(A, w, combine),
+               J_targets=[float(x) for x in J], n_kept_targets=nk,
+               n_cap=n_cap, n_kept=int(min(nk)), n_dropped=n_cap - int(min(nk)),
+               drop_frac=(n_cap - min(nk)) / max(n_cap, 1), **_cap_window(f0, apex),
+               pose=pose, apex=apex, aim=aim, focus=focus)
+    if combine == "harmonic" and all(x > 0 for x in J):
+        q = w / np.asarray(J, float)
+        out["power_fraction"] = (q / q.sum()).tolist()
+    return out
+
+
+def place_cap_multi(fields, bone_ray_test, *, seed_az_deg: float, seed_el_deg: float,
+                    ref: int = 0, combine: str = "harmonic", target_weights=None,
+                    objective: str = "energy", element_weight=None,
+                    roc_mm: float = 63.2, aperture_mm: float = 64.0, theta_max_deg: float = 35.0,
+                    radius_mm: float | None = None, search_density: float = 0.2,
+                    final_density: float = 1.0, az_halfspan_deg: float = 55.0,
+                    el_halfspan_deg: float = 50.0, n_az: int = 23, n_el: int = 21,
+                    refine_pose: bool = True, tilt_span_deg: float = 12.0,
+                    yaw_span_deg: float = 12.0, n_tilt: int = 7, n_yaw: int = 7,
+                    exclusion=None, log=None) -> CapPlacement:
+    """Maximise the joint objective of :func:`score_cap_pose_multi` over the pose, with the same
+    search as :func:`place_cap_optimal` (the pose angles are about ``fields[ref]``'s target, and
+    the incidence limit applies to its beam-axis window). The per-target values are in
+    ``extras["J_targets"]``."""
+    from .transducer import CapPose
+    radius_mm = roc_mm if radius_mm is None else radius_mm
+    _log = (lambda *_: None) if log is None else log
+    kw = dict(ref=ref, combine=combine, target_weights=target_weights, objective=objective,
+              element_weight=element_weight, roc_mm=roc_mm, aperture_mm=aperture_mm,
+              exclusion=exclusion)
+
+    def score(az, el, tilt=0.0, yaw=0.0, density=search_density):
+        return score_cap_pose_multi(fields, CapPose(az, el, radius_mm, tilt, yaw), bone_ray_test,
+                                    density=density, **kw)
+
+    def legal(s):
+        return s["window_incidence_deg"] <= theta_max_deg and s["n_kept"] > 0 and not s["covered"]
+
+    best = _search_cap_pose(score, legal, seed_az_deg=seed_az_deg, seed_el_deg=seed_el_deg,
+                            az_halfspan_deg=az_halfspan_deg, el_halfspan_deg=el_halfspan_deg,
+                            n_az=n_az, n_el=n_el, refine_pose=refine_pose,
+                            tilt_span_deg=tilt_span_deg, yaw_span_deg=yaw_span_deg,
+                            n_tilt=n_tilt, n_yaw=n_yaw, exclusion=exclusion, log=_log)
+    final = score_cap_pose_multi(fields, best["pose"], bone_ray_test, density=final_density, **kw)
+    pl = _cap_placement_from_score(list(fields)[ref], final)
+    pl.extras.update({k: final[k] for k in ("combine", "J_targets", "n_kept_targets")})
+    if "power_fraction" in final:
+        pl.extras["power_fraction"] = final["power_fraction"]
+    return pl
 
 
 def _elem_idx(cf, idx):
