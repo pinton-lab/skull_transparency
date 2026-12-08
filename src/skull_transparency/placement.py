@@ -314,7 +314,23 @@ def place_bowl_optimal(tmap: TransparencyMap, constraints: BowlConstraints = Bow
 # single-solve post-processing on the one recorded outward field — NO new wave solve. For a
 # foramen-free target (thalamus, dACC) the drop is ~0 and the optimum coincides with
 # place_bowl_optimal's window, so the objective is target-agnostic.
+#
+# J_cap above is the delivered ENERGY. It is the focal intensity of an aperture that sets the
+# amplitude as well as the phase of each element (time reversal at fixed total power). A
+# phase-only aperture, such as an acoustic hologram or lens on a single-element transducer,
+# corrects the phase but radiates a uniform amplitude. With a_i = |G(x_i)| cos theta_i and the
+# same total power spread evenly over the N cap elements, its focal intensity is
+#
+#     J_amp(pose) = ( sum_{kept i} w_i a_i )^2 / N ,
+#
+# where w_i is an optional amplitude transmission of the hologram at element i. By the
+# Cauchy-Schwarz inequality J_amp <= J_cap for w_i <= 1, with equality when the kept elements
+# couple equally, so J_amp/J_cap is the cost of not shaping the amplitude. J_amp favours a
+# large, evenly coupled window over a few strong patches. Select it with
+# ``objective="amplitude"``; the default ``"energy"`` is unchanged.
 # ---------------------------------------------------------------------------
+
+CAP_OBJECTIVES = ("energy", "amplitude")
 
 @dataclass
 class CapField:
@@ -358,6 +374,7 @@ class CapField:
 class CapPlacement:
     pose: "object"                       # transducer.CapPose
     J_cap: float                         # after-drop cap objective (arb. units; argmax is meaningful)
+    #   = the objective the pose was scored with; extras holds both J_energy and J_amplitude
     n_cap: int
     n_kept: int
     n_dropped: int
@@ -390,7 +407,8 @@ class CapPlacement:
 
 
 def score_cap_pose(field: CapField, pose, bone_ray_test, *, roc_mm: float = 63.2,
-                   aperture_mm: float = 64.0, density: float = 1.0, exclusion=None) -> dict:
+                   aperture_mm: float = 64.0, density: float = 1.0, exclusion=None,
+                   objective: str = "energy", element_weight=None) -> dict:
     """Score ONE pose: build the CTX-500 cap, drop no-bone (foramen) elements, project the
     recorded surface energy to each kept element and incidence-weight it, and sum.
 
@@ -399,8 +417,19 @@ def score_cap_pose(field: CapField, pose, bone_ray_test, *, roc_mm: float = 63.2
     keeps this module free of the 1.38 GB medium and unit-testable. Returns a dict with ``J_cap``,
     drop counts, and the window patch (beam-axis entry). With an ``exclusion``
     (:class:`~skull_transparency.exclusion.Exclusion` of the same map) it also reports
-    ``covered``: the names of the exclusion zones the cap sits over (empty = clear)."""
+    ``covered``: the names of the exclusion zones the cap sits over (empty = clear).
+
+    ``objective`` selects what ``J_cap`` (and ``J_full``, ``score_norm``) hold. ``"energy"`` is
+    the delivered energy, for an aperture that sets amplitude and phase per element.
+    ``"amplitude"`` is the phase-only, uniform-amplitude case (an acoustic hologram or lens),
+    ``(sum w_i a_i)^2 / n_cap``. Both values are always returned as ``J_energy`` and
+    ``J_amplitude``, in the same units, so ``J_amplitude / J_energy <= 1`` is the cost of not
+    shaping the amplitude. ``element_weight(cap_pts) -> (n,)`` is an optional per-element
+    amplitude transmission in [0, 1] (the hologram's thickness-dependent loss, or 0 inside a
+    central hole). It multiplies ``a_i`` in both objectives; ``None`` is lossless."""
     from .transducer import build_cap_pose
+    if objective not in CAP_OBJECTIVES:
+        raise ValueError(f"objective must be one of {CAP_OBJECTIVES}, got {objective!r}")
     roc_vox = roc_mm / field.dx_mm
     half = float(np.degrees(np.arcsin((aperture_mm / 2.0) / roc_mm)))
     pts, focus, apex, aim = build_cap_pose(field.target_vox, pose, roc_vox, field.dx_mm,
@@ -422,10 +451,19 @@ def score_cap_pose(field: CapField, pose, bone_ray_test, *, roc_mm: float = 63.2
         G2 = field.E_inv[j] / (R_mm ** 2 + 1e-30)                      # Pinton radial projection to R_i
         cos_i = np.clip(np.sum(dhat * field.normal[j], axis=1), 0.0, 1.0)
         contrib = G2 * cos_i ** 2
-        J_full = float(contrib.sum())
-        J_cap = float(contrib[keep].sum())
+        if element_weight is not None:
+            w = np.asarray(element_weight(pts), float)
+            if w.shape != (n_cap,):
+                raise ValueError(f"element_weight returned shape {w.shape}, expected ({n_cap},)")
+            contrib = contrib * w ** 2
+        E_full = float(contrib.sum())
+        E_cap = float(contrib[keep].sum())
+        amp = np.sqrt(contrib)                                         # w_i |G_i| cos(theta_i)
+        A_full = float(amp.sum()) ** 2 / n_cap
+        A_cap = float(amp[keep].sum()) ** 2 / n_cap
     else:
-        J_full = J_cap = 0.0
+        E_full = E_cap = A_full = A_cap = 0.0
+    J_full, J_cap = (E_full, E_cap) if objective == "energy" else (A_full, A_cap)
     # positioning efficiency in [0,1]: fraction of the cap's incidence-weighted energy that
     # survives the no-bone (foramen) drop (1.0 = nothing dropped; <1 = an unavoidable leak).
     score_norm = (J_cap / J_full) if J_full > 0.0 else 0.0
@@ -438,6 +476,7 @@ def score_cap_pose(field: CapField, pose, bone_ray_test, *, roc_mm: float = 63.2
     if exclusion is not None and n_cap and field.registration is not None:
         covered = exclusion.covered(field.registration.fullres_to_mni(pts))
     return dict(J_cap=J_cap, J_full=J_full, score_norm=score_norm, covered=covered,
+                objective=objective, J_energy=E_cap, J_amplitude=A_cap,
                 n_cap=n_cap, n_kept=n_kept, n_dropped=n_cap - n_kept,
                 drop_frac=(n_cap - n_kept) / max(n_cap, 1), window_idx=wj,
                 window_vox=field.surf_vox[wj], window_dist_mm=float(field.rad_mm[wj]),
@@ -456,7 +495,9 @@ def _cap_placement_from_score(field: CapField, s: dict) -> CapPlacement:
         window_incidence_deg=s["window_incidence_deg"], apex_vox=s["apex"], aim_vox=s["aim"],
         focus_vox=s["focus"], focus_to_target_mm=foc_to_tgt,
         extras={"window_idx": s["window_idx"], "score_norm": s["score_norm"],
-                "J_full": s["J_full"], "covered_zones": list(s.get("covered", []))})
+                "J_full": s["J_full"], "covered_zones": list(s.get("covered", [])),
+                "objective": s["objective"], "J_energy": s["J_energy"],
+                "J_amplitude": s["J_amplitude"]})
 
 
 def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, seed_el_deg: float,
@@ -466,14 +507,18 @@ def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, see
                       el_halfspan_deg: float = 50.0, n_az: int = 23, n_el: int = 21,
                       refine_pose: bool = True, tilt_span_deg: float = 12.0,
                       yaw_span_deg: float = 12.0, n_tilt: int = 7, n_yaw: int = 7,
-                      exclusion=None, log=None) -> CapPlacement:
+                      exclusion=None, objective: str = "energy", element_weight=None,
+                      log=None) -> CapPlacement:
     """Maximise the after-drop cap objective J_cap over the CTX-500 pose, by a coarse (az, el)
     sweep around ``(seed_az_deg, seed_el_deg)`` (straight aim, standoff == ROC), then a local
     tilt/yaw/az/el refinement, with a final full-density re-score of the winner. The window is
     constrained incidence-legal (beam-axis patch incidence <= ``theta_max_deg``). Pure
     post-processing — every score is a moving-cap summation on the one recorded field, no wave
     solve. With an ``exclusion`` (:class:`~skull_transparency.exclusion.Exclusion`), poses whose
-    cap sits over an excluded zone are illegal. Returns a :class:`CapPlacement`."""
+    cap sits over an excluded zone are illegal. ``objective="amplitude"`` maximises the
+    phase-only, uniform-amplitude focal intensity instead (an acoustic hologram or lens), and
+    ``element_weight`` adds a per-element amplitude transmission; see :func:`score_cap_pose`.
+    Returns a :class:`CapPlacement`."""
     from .transducer import CapPose
     radius_mm = roc_mm if radius_mm is None else radius_mm
     _log = (lambda *_: None) if log is None else log
@@ -481,7 +526,8 @@ def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, see
     def score(az, el, tilt=0.0, yaw=0.0, density=search_density):
         return score_cap_pose(field, CapPose(az, el, radius_mm, tilt, yaw), bone_ray_test,
                               roc_mm=roc_mm, aperture_mm=aperture_mm, density=density,
-                              exclusion=exclusion)
+                              exclusion=exclusion, objective=objective,
+                              element_weight=element_weight)
 
     def legal(s):
         return s["window_incidence_deg"] <= theta_max_deg and s["n_kept"] > 0 and not s["covered"]
@@ -523,7 +569,8 @@ def place_cap_optimal(field: CapField, bone_ray_test, *, seed_az_deg: float, see
 
     # ---- 4) final full-density re-score of the winning pose ----
     final = score_cap_pose(field, best["pose"], bone_ray_test, roc_mm=roc_mm,
-                           aperture_mm=aperture_mm, density=final_density, exclusion=exclusion)
+                           aperture_mm=aperture_mm, density=final_density, exclusion=exclusion,
+                           objective=objective, element_weight=element_weight)
     return _cap_placement_from_score(field, final)
 
 

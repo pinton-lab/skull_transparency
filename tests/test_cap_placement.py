@@ -129,3 +129,72 @@ def test_pose_apex_aim_matches_interactive_tool():
     off = np.linalg.norm(focus - tv) * DX
     expect = 63.2 * np.sin(np.deg2rad(np.hypot(5.0, 5.0)))      # ~small-angle tilt+yaw magnitude
     assert abs(off - expect) < 1.0
+
+
+# ---- phase-only (hologram) objective ---------------------------------------------------------
+
+def _hotspot_field():
+    """A narrow strong hot spot at f_hat and a broad moderate plateau at g_hat. The hot spot holds
+    more energy under the cap; the plateau holds more summed amplitude."""
+    field, f_hat, g_hat = _synthetic_field()
+    ang_f = np.degrees(np.arccos(np.clip(field.surf_dir @ f_hat, -1, 1)))
+    ang_g = np.degrees(np.arccos(np.clip(field.surf_dir @ g_hat, -1, 1)))
+    Ipk = 0.03 + 1.0 * np.exp(-(ang_g / 13.0) ** 2) + 20.0 * np.exp(-(ang_f / 4.0) ** 2)
+    field.E_inv = field.rad_mm ** 2 * Ipk
+    return field, f_hat, g_hat
+
+
+def test_amplitude_objective_is_bounded_by_energy():
+    field, _, _ = _synthetic_field()
+    pose = CapPose(G_AZ, 0.0, ROC, 0.0, 0.0)
+    kw = dict(roc_mm=ROC, aperture_mm=APER, density=0.5)
+    e = score_cap_pose(field, pose, _keep_all, **kw)
+    a = score_cap_pose(field, pose, _keep_all, objective="amplitude", **kw)
+    assert e["objective"] == "energy" and e["J_cap"] == e["J_energy"]      # default unchanged
+    assert a["J_cap"] == a["J_amplitude"] and a["J_energy"] == e["J_energy"]
+    assert 0.0 < a["J_amplitude"] < e["J_energy"]                          # Cauchy-Schwarz
+    # a uniform field couples every element equally (same R, normal incidence): the two agree
+    field.E_inv = np.full_like(field.E_inv, field.E_inv.mean())
+    u = score_cap_pose(field, pose, _keep_all, objective="amplitude", **kw)
+    assert np.isclose(u["J_amplitude"], u["J_energy"], rtol=1e-3)
+    with pytest.raises(ValueError, match="objective"):
+        score_cap_pose(field, pose, _keep_all, objective="pressure", **kw)
+
+
+def test_amplitude_objective_prefers_the_broad_window():
+    field, f_hat, g_hat = _hotspot_field()
+    kw = dict(roc_mm=ROC, aperture_mm=APER, radius_mm=ROC, search_density=0.5, final_density=0.5,
+              refine_pose=False, n_az=19, n_el=9, seed_az_deg=G_AZ / 2, seed_el_deg=0.0,
+              az_halfspan_deg=90.0, el_halfspan_deg=40.0)
+    en = place_cap_optimal(field, _keep_all, **kw)
+    am = place_cap_optimal(field, _keep_all, objective="amplitude", **kw)
+
+    def ang(pl, h):
+        d = pl.apex_vox - TARGET
+        return np.degrees(np.arccos(np.clip(d @ h / np.linalg.norm(d), -1, 1)))
+    half = np.degrees(np.arcsin(APER / 2 / ROC))
+    assert ang(en, f_hat) < half                       # energy: the cap covers the hot spot
+    assert ang(am, g_hat) < 10.0                       # uniform amplitude: centred on the plateau
+    assert ang(am, f_hat) > half                       # ... and it gives up the hot spot
+    assert am.extras["objective"] == "amplitude" and am.J_cap == am.extras["J_amplitude"]
+
+
+def test_element_weight_scales_both_objectives():
+    field, _, _ = _synthetic_field()
+    pose = CapPose(G_AZ, 0.0, ROC, 0.0, 0.0)
+    kw = dict(roc_mm=ROC, aperture_mm=APER, density=0.5)
+    ref = score_cap_pose(field, pose, _keep_all, objective="amplitude", **kw)
+    half = score_cap_pose(field, pose, _keep_all, objective="amplitude",
+                          element_weight=lambda p: np.full(len(p), 0.5), **kw)
+    assert np.isclose(half["J_amplitude"], 0.25 * ref["J_amplitude"])
+    assert np.isclose(half["J_energy"], 0.25 * ref["J_energy"])
+
+    def hole(p):                                       # central hole: silent elements near the axis
+        d = p - TARGET
+        d = d / np.linalg.norm(d, axis=1, keepdims=True)
+        axis = ref["apex"] - TARGET
+        return (np.degrees(np.arccos(np.clip(d @ (axis / np.linalg.norm(axis)), -1, 1))) > 8.0) * 1.0
+    holed = score_cap_pose(field, pose, _keep_all, objective="amplitude", element_weight=hole, **kw)
+    assert 0.0 < holed["J_amplitude"] < ref["J_amplitude"]
+    with pytest.raises(ValueError, match="element_weight"):
+        score_cap_pose(field, pose, _keep_all, element_weight=lambda p: np.ones(3), **kw)
