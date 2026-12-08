@@ -72,6 +72,6 @@ weakest target and `"sum"` the total.
 
 ## Worked example
 
-`pons_250khz/` holds the scripts of a full case study at 250 kHz: seven outward solves over a pons
-volume, the joint pose, a balanced multi-focus lens and the full-wave check, including the effect of
-moving the bowl by 2 mm or tilting it by 5 deg. See `pons_250khz/README.md`.
+`pons_250khz/` holds the scripts of a full case study at 250 kHz: 38 outward solves over a pons and
+middle cerebellar peduncle target, the joint pose, a balanced multi-focus lens and the full-wave check,
+including the effect of moving the bowl by 2 mm or tilting it by 5 deg. See `pons_250khz/README.md`.

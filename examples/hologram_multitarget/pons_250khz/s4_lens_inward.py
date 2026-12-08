@@ -30,7 +30,7 @@ def lens_logsum(H, phi0, iters=3000, lr=0.05):
         phi += lr * (m / (1 - 0.9 ** t)) / (np.sqrt(v / (1 - 0.999 ** t)) + 1e-12)
     return phi
 # recorders: box + planes
-g = np.arange(-24, 25)
+g = np.arange(-34, 35)
 box = (c0v + np.stack(np.meshgrid(g, g, g, indexing='ij'), -1).reshape(-1, 3))
 planes = []
 for ax in range(3):

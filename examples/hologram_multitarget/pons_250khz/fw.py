@@ -3,7 +3,7 @@ import os, shutil, subprocess, sys, numpy as np
 from skull_transparency.sim.launch_core import launch_core
 from skull_transparency.sim import _common as C, fwio
 from skull_transparency.sim.mlcompat import transmit_pulse, matlab_round
-R = '/celerina/gfp/mfs/skull_transparency/runs/kcl_250khz_20261208'
+R = '/celerina/gfp/mfs/skull_transparency/runs/kcl_250khz_shape_20261208'
 BIN = 'fullwave2_3d_Aexp_genout_cuda_aperturegrowth_opt'
 C0, F0, DX, CFL = 1540.0, 250e3, 1e-3, 0.2
 OMEGA0 = 2 * np.pi * F0; PPW = C0 / F0 / DX; DT = DX * CFL / C0

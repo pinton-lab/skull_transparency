@@ -10,7 +10,7 @@ T = json.load(open(fw.R + '/data/targets.json')); P = json.load(open(fw.R + '/da
 tv = np.array(T['vox']); ROC, APER, HOLE = 63.2, 64.0, 20.0
 HALF = float(np.degrees(np.arcsin(APER / 2 / ROC)))
 gpu = fw.pick_gpu(); print('GPU', gpu, flush=True)
-for case, ks in (('A', [0]), ('B', [0]), ('C', range(7))):
+for case, ks in (('A', [0]), ('B', [0]), ('C', range(len(T['names'])))):
     out = fw.R + f'/data/H_{case}.npz'
     if os.path.exists(out): continue
     pose = st.CapPose(**P[case]['pose'])
