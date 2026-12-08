@@ -92,3 +92,11 @@ def test_explore_report_subcommands_exist():
     assert a.func is cli._cmd_report and a.out == "r.html"
     with pytest.raises(SystemExit):          # --target and --bundle are exclusive
         p.parse_args(["explore", "--target", "x", "--bundle", "y"])
+
+
+def test_place_outer_table_flag(tmp_path):
+    pytest.importorskip("skimage")
+    import skull_transparency as st
+    b = st.make_synthetic_bundle(tmp_path / "b")
+    rc = cli.main(["place", "--bundle", str(b), "--out", str(tmp_path / "r"), "--outer-table"])
+    assert rc == 0 and (tmp_path / "r" / "placement.json").exists()
