@@ -14,7 +14,8 @@ from scipy.ndimage import map_coordinates
 
 from .metrics import peak_intensity, distance_correct
 from .registration import Registration
-from .surface import extract_external_surface, smooth_on_surface, true_normals
+from .surface import (extract_external_surface, outer_table_mask, smooth_on_surface,
+                      true_normals)
 
 _LEGACY_KEYS = ("surf_vox", "rhat", "Iint", "Pmax", "Ipk_Wcm2", "rad_mm")
 
@@ -35,6 +36,13 @@ class TransparencyOptions:
     #   ~2 voxels (lambda/3 at 6 PPW; 1 mm at 500 kHz) removes it: on the ITRUSST skull the
     #   two voxelizations then agree to 0.23 dB median, and smoothing further only erodes real
     #   structure that both voxelizations share. 0 = raw.
+    outer_table_only: bool = False      # keep only patches that touch EXTERIOR water, with the
+    #   skull-base openings plugged (surface.outer_table_mask). The radial probe test alone also
+    #   keeps outward-facing bone INSIDE the cranial cavity (petrous ridge, pore linings), where
+    #   the field has not crossed the skull. Off by default so existing maps are unchanged;
+    #   turn it on for placement. Needs scikit-image when the cavity is open at the skull base.
+    min_channel_mm: float = 2.0         # with outer_table_only: also drop the linings of pores and
+    #   canals narrower than this (0 keeps every patch that touches exterior water)
 
 
 @dataclass
@@ -71,6 +79,16 @@ class TransparencyMap:
             registration=registration,
         )
 
+    def subset(self, mask) -> "TransparencyMap":
+        """A new map holding only the patches selected by ``mask`` (bool or index array), for
+        example ``tmap.subset(outer_table_mask(c, tmap.surf_vox, target_vox))``."""
+        m = np.asarray(mask)
+        return TransparencyMap(
+            surf_vox=self.surf_vox[m], rhat=self.rhat[m], true_normal=self.true_normal[m],
+            Iint=self.Iint[m], Pmax=self.Pmax[m], Ipk_Wcm2=self.Ipk_Wcm2[m],
+            rad_mm=self.rad_mm[m], value=self.value[m], registration=self.registration,
+            meta=dict(self.meta))
+
 
 def compute_transparency_map(source, options: TransparencyOptions = TransparencyOptions(),
                              log=None) -> TransparencyMap:
@@ -96,6 +114,16 @@ def compute_transparency_map(source, options: TransparencyOptions = Transparency
         Pout = surf_vox + o.standoff_pad_vox * rhat
         Ival = map_coordinates(Iint_vol, (Pout / mod).T, order=1)
         Pval = map_coordinates(Pmax_vol, (Pout / mod).T, order=1)
+    n_all = len(surf_vox)
+    if o.outer_table_only:
+        keep = outer_table_mask(c, surf_vox, target_fullres, o.bone_threshold,
+                                min_channel_vox=o.min_channel_mm / dx_mm)
+        if not keep.any():
+            raise ValueError("outer_table_only left no patches: check bone_threshold and that the "
+                             "bundle's target lies inside the cranial cavity")
+        surf_vox, rhat, Ival, Pval = surf_vox[keep], rhat[keep], Ival[keep], Pval[keep]
+        if log is not None:
+            log(f"outer table: kept {int(keep.sum())} of {n_all} surface patches")
     if o.smooth_mm:
         Pval = smooth_on_surface(surf_vox, Pval, o.smooth_mm / dx_mm)
         Ival = smooth_on_surface(surf_vox, Ival, o.smooth_mm / dx_mm)
@@ -112,5 +140,6 @@ def compute_transparency_map(source, options: TransparencyOptions = Transparency
         registration=bundle.registration,
         meta={"metric": o.metric, "distance_correct": o.distance_correct, "smooth_mm": o.smooth_mm,
               "target_mni_mm": list(bundle.target.get("mni_ras_mm", [])),
-              "dx_mm": dx_mm, "units": "Ipk W/cm^2; Iint Pa^2.samples; Pmax Pa"},
+              "dx_mm": dx_mm, "units": "Ipk W/cm^2; Iint Pa^2.samples; Pmax Pa",
+              "outer_table_only": bool(o.outer_table_only), "n_patches_before_outer_table": n_all},
     )

@@ -27,7 +27,7 @@ from .exclusion import Zone, EAR_ZONES, Exclusion, zone_mask, image_mask
 __all__ = [
     "Registration",
     "FieldBundle", "load_bundle", "build_field_bundle",
-    "extract_external_surface", "true_normals", "bone_occupancy", "smooth_on_surface",
+    "extract_external_surface", "true_normals", "exterior_water", "outer_table_mask", "bone_occupancy", "smooth_on_surface",
     "mesh_fraction", "shell_speed_map",
     "integrate_outward", "peak_intensity", "distance_correct",
     "compute_transparency_map", "TransparencyMap", "TransparencyOptions",

@@ -7,7 +7,8 @@ radial direction (target -> patch), which over-credits obliquely-hit patches."""
 from __future__ import annotations
 
 import numpy as np
-from scipy.ndimage import binary_erosion, gaussian_filter, map_coordinates
+from scipy.ndimage import (binary_erosion, distance_transform_edt, gaussian_filter, label,
+                           map_coordinates)
 
 
 def extract_external_surface(c, target_fullres, bone_threshold=2200.0, probe_vox=2.5):
@@ -82,3 +83,95 @@ def smooth_on_surface(surf_vox, values, sigma_vox):
     num = gaussian_filter(num, sigma_vox, mode="constant")
     den = gaussian_filter(den, sigma_vox, mode="constant")
     return (num[tuple(iv.T)] / np.maximum(den[tuple(iv.T)], 1e-12)).astype(float)
+
+
+def _face_connected(mask):
+    """Voxels of ``mask`` whose connected component (6-connectivity) touches a grid face."""
+    lab, _ = label(mask)
+    faces = [lab[0], lab[-1], lab[:, 0], lab[:, -1], lab[:, :, 0], lab[:, :, -1]]
+    ids = np.unique(np.concatenate([f.ravel() for f in faces]))
+    ids = ids[ids != 0]
+    keep = np.zeros(int(lab.max()) + 1, bool)
+    keep[ids] = True
+    return keep[lab]
+
+
+def exterior_water(c, inside_vox, bone_threshold=2200.0, return_edt=False):
+    """Boolean volume that is True in the water OUTSIDE the skull.
+
+    Water on a real skull is one connected component: the cranial cavity joins the outside
+    through the foramen magnum and the other skull-base openings, so a connectivity test
+    alone calls the whole cavity "outside" and with it the inner table. Here the openings are
+    plugged at their narrowest cross-section by a marker watershed on the distance to bone.
+    One marker is the water on the six grid faces and the other is a small ball at
+    ``inside_vox``, a point known to be inside the cranial cavity (the target). The two
+    floods meet where the passage between them is narrowest.
+
+    If the cavity is already sealed (no water path from ``inside_vox`` to a grid face) the
+    result is the face-connected water and no watershed is run. Needs scikit-image otherwise.
+    With ``return_edt`` also returns the distance-to-bone map in voxels (float32)."""
+    bone = np.asarray(c) > bone_threshold
+    water = ~bone
+    seed = np.rint(np.asarray(inside_vox, float)).astype(int)
+    if np.any(seed < 0) or np.any(seed >= np.asarray(bone.shape)):
+        raise ValueError(f"inside_vox {seed.tolist()} is outside the grid {list(bone.shape)}")
+    if bone[tuple(seed)]:
+        raise ValueError(f"inside_vox {seed.tolist()} is in bone; it must be a water or tissue "
+                         "voxel inside the cranial cavity")
+    open_water = _face_connected(water)
+    edt = distance_transform_edt(water).astype(np.float32) if return_edt else None
+    if not open_water[tuple(seed)]:                       # sealed cavity: nothing to plug
+        return (open_water, edt) if return_edt else open_water
+    try:
+        from skimage.segmentation import watershed
+    except ImportError as e:                              # pragma: no cover
+        raise ImportError("exterior_water needs scikit-image to plug the skull-base openings "
+                          "(pip install scikit-image, or the [viz] extra)") from e
+    if edt is None:
+        edt = distance_transform_edt(water).astype(np.float32)
+    markers = np.zeros(bone.shape, np.int32)
+    for ax in range(3):
+        for side in (0, -1):
+            sl = [slice(None)] * 3
+            sl[ax] = side
+            sl = tuple(sl)
+            markers[sl][open_water[sl]] = 1
+    r = int(max(1, min(12, np.floor(0.5 * edt[tuple(seed)]))))
+    lo = np.maximum(seed - r, 0)
+    hi = np.minimum(seed + r + 1, bone.shape)
+    g = np.ogrid[tuple(slice(a, b) for a, b in zip(lo, hi))]
+    ball = sum((gi - si) ** 2 for gi, si in zip(g, seed)) <= r * r
+    sub = markers[tuple(slice(a, b) for a, b in zip(lo, hi))]
+    sub[ball & open_water[tuple(slice(a, b) for a, b in zip(lo, hi))]] = 2
+    ws = watershed(-edt, markers, mask=open_water)
+    ext = ws == 1
+    return (ext, edt) if return_edt else ext
+
+
+def outer_table_mask(c, surf_vox, inside_vox, bone_threshold=2200.0, min_channel_vox=0.0):
+    """True for the surface voxels in ``surf_vox`` that lie on the OUTER table of the skull.
+
+    A bone voxel is on the outer table if one of its six neighbours is exterior water (see
+    :func:`exterior_water`). Inner-table voxels, and outward-facing bone inside the cranial
+    cavity such as the petrous ridge, touch only intracranial water and are rejected. With
+    ``min_channel_vox`` > 0 the exterior water must also be reachable from the grid faces
+    through channels at least that wide, which rejects the linings of pores, sutures and
+    narrow canals that open to the outside.
+
+    A field recorded on an inner-table voxel has not crossed the bone, so by reciprocity it is
+    not what a transducer outside the head delivers. Placement objectives must not sum it."""
+    ext, edt = exterior_water(c, inside_vox, bone_threshold, return_edt=True)
+    if min_channel_vox > 0:
+        R = 0.5 * float(min_channel_vox)
+        core = _face_connected(ext & (edt > R))
+        ext &= distance_transform_edt(~core) <= R + 1.0
+    del edt
+    sv = np.rint(np.asarray(surf_vox, float)).astype(np.int64)
+    shp = ext.shape
+    out = np.zeros(len(sv), bool)
+    for ax in range(3):
+        for s in (-1, 1):
+            q = sv.copy()
+            q[:, ax] = np.clip(q[:, ax] + s, 0, shp[ax] - 1)
+            out |= ext[q[:, 0], q[:, 1], q[:, 2]]
+    return out

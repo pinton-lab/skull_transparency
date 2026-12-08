@@ -122,8 +122,10 @@ def _cmd_prepare(args):
 
 
 def _smooth_kw(args):
-    """``--smooth-mm`` -> TransparencyOptions kwargs (absent / 0 = the raw per-patch field)."""
-    return {"smooth_mm": float(getattr(args, "smooth_mm", 0.0) or 0.0)}
+    """``--smooth-mm`` and ``--outer-table`` -> TransparencyOptions kwargs (absent / 0 = the raw
+    per-patch field over the whole probe-classified surface)."""
+    return {"smooth_mm": float(getattr(args, "smooth_mm", 0.0) or 0.0),
+            "outer_table_only": bool(getattr(args, "outer_table", False))}
 
 
 def _cmd_transparency(args):
@@ -335,6 +337,10 @@ def build_parser():
     sp.add_argument("--smooth-mm", type=float, default=0.0,
                     help="along-surface gaussian sigma (mm) on the field before the metric; ~2 voxels "
                          "(1 mm at 500 kHz / 6 PPW) removes the voxel-staircase speckle (default 0 = raw)")
+    sp.add_argument("--outer-table", action="store_true",
+                    help="keep only surface patches on the OUTER table (touching water outside "
+                         "the skull, skull-base openings plugged); drops inner-table and pore-"
+                         "lining patches whose field has not crossed the bone. Needs scikit-image")
     sp.set_defaults(func=_cmd_place)
 
     sp = sub.add_parser("extract", help="solved run (genout_mod.dat) + sim tree -> Field Bundle")
@@ -358,6 +364,10 @@ def build_parser():
     sp.add_argument("--smooth-mm", type=float, default=0.0,
                     help="along-surface gaussian sigma (mm) on the field before the metric; ~2 voxels "
                          "(1 mm at 500 kHz / 6 PPW) removes the voxel-staircase speckle (default 0 = raw)")
+    sp.add_argument("--outer-table", action="store_true",
+                    help="keep only surface patches on the OUTER table (touching water outside "
+                         "the skull, skull-base openings plugged); drops inner-table and pore-"
+                         "lining patches whose field has not crossed the bone. Needs scikit-image")
     sp.set_defaults(func=_cmd_position)
 
     sp = sub.add_parser("transparency",
@@ -375,6 +385,10 @@ def build_parser():
     sp.add_argument("--smooth-mm", type=float, default=0.0,
                     help="along-surface gaussian sigma (mm) on the field before the metric; ~2 voxels "
                          "(1 mm at 500 kHz / 6 PPW) removes the voxel-staircase speckle (default 0 = raw)")
+    sp.add_argument("--outer-table", action="store_true",
+                    help="keep only surface patches on the OUTER table (touching water outside "
+                         "the skull, skull-base openings plugged); drops inner-table and pore-"
+                         "lining patches whose field has not crossed the bone. Needs scikit-image")
     sp.set_defaults(func=_cmd_transparency)
 
     sp = sub.add_parser("run", help="prepare (+ the solve/extract/place chain to run next)")
@@ -390,6 +404,10 @@ def build_parser():
         sp.add_argument("--smooth-mm", type=float, default=0.0,
                         help="along-surface gaussian sigma (mm) on the field before the metric; ~2 voxels "
                              "(1 mm at 500 kHz / 6 PPW) removes the voxel-staircase speckle (default 0 = raw)")
+        sp.add_argument("--outer-table", action="store_true",
+                        help="keep only surface patches on the OUTER table (touching water outside "
+                             "the skull, skull-base openings plugged); drops inner-table and pore-"
+                             "lining patches whose field has not crossed the bone. Needs scikit-image")
 
     sp = sub.add_parser("explore",
                         help="open a transparency map interactively (napari) -- no GPU needed; "
