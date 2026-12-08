@@ -101,5 +101,6 @@ def test_transparency_option_keeps_a_subset(synthetic_bundle):
 
 
 def test_package_exports():
-    from skull_transparency import *          # noqa: F401,F403  every name in __all__ must exist
+    missing = [n for n in st.__all__ if not hasattr(st, n)]
+    assert not missing, f"named in __all__ but not importable: {missing}"
     assert st.outer_table_mask is outer_table_mask and st.exterior_water is exterior_water
