@@ -69,3 +69,9 @@ weakest target and `"sum"` the total.
   independent foci).
 - Positioning error. The hologram is designed for the nominal pose, so a displaced transducer
   shifts the phase correction against the skull.
+
+## Worked example
+
+`pons_250khz/` holds the scripts of a full case study at 250 kHz: seven outward solves over a pons
+volume, the joint pose, a balanced multi-focus lens and the full-wave check, including the effect of
+moving the bowl by 2 mm or tilting it by 5 deg. See `pons_250khz/README.md`.
