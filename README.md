@@ -55,6 +55,11 @@ For a **neutral whole-skull** view independent of any one target, run a brain-ce
 sound speed (thin bone is slower than the human `2200` default) and, if the image-only centroid is
 off, `--center-mm x,y,z`.
 
+## Matrix probes
+
+`skull_transparency.matrix_probe` scores the pose of a 140 × 64 element matrix probe against one or several targets from
+precomputed maps, in tens of milliseconds per pose, and searches for the joint optimum. See [docs/matrix_probe.md](docs/matrix_probe.md).
+
 ## One correctness note
 
 Placement uses the **raw** delivered intensity, not the distance-corrected map: by reciprocity the
